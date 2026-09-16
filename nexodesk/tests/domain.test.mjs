@@ -1,0 +1,10 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {canSee,validateUpdate} from '../lib/domain.ts';
+const ticket={id:'x',number:1001,customer:1,title:'Impressora',description:'Falha de conexão',priority:'normal',status:'aberto',technician:1,resolution:'',created:'',updated:'',version:1};
+test('cliente isolado e técnico atribuído',()=>{assert.ok(canSee(ticket,'cliente'));assert.equal(canSee(ticket,'cliente2'),false);assert.ok(canSee(ticket,'tecnico'));assert.equal(canSee(ticket,'tecnica'),false);assert.ok(canSee(ticket,'gestor'));});
+test('cliente não altera status',()=>assert.throws(()=>validateUpdate(ticket,{...ticket,status:'em_atendimento'},'cliente')));
+test('técnico não troca responsável',()=>assert.throws(()=>validateUpdate(ticket,{...ticket,technician:2},'tecnico')));
+test('fluxo completo e solução obrigatória',()=>{const progress={...ticket,status:'em_atendimento'};assert.doesNotThrow(()=>validateUpdate(ticket,progress,'tecnico'));assert.throws(()=>validateUpdate(progress,{...progress,status:'concluido'},'tecnico'));assert.doesNotThrow(()=>validateUpdate(progress,{...progress,status:'concluido',resolution:'Cabo substituído e impressora testada.'},'tecnico'));});
+test('versão concorrente rejeitada',()=>assert.throws(()=>validateUpdate(ticket,{...ticket,version:0},'gestor')));
+test('somente gestor reabre',()=>{const done={...ticket,status:'concluido',resolution:'Substituição concluída.'};assert.throws(()=>validateUpdate(done,{...done,status:'aberto'},'tecnico'));assert.doesNotThrow(()=>validateUpdate(done,{...done,status:'aberto'},'gestor'));});

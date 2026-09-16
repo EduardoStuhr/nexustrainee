@@ -1,0 +1,35 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync,readdirSync} from 'node:fs';
+import ts from 'typescript';
+import * as domain from '../lib/domain.ts';
+const sql=new DatabaseSync(':memory:');sql.exec('PRAGMA foreign_keys=ON');
+for(const f of readdirSync(new URL('../drizzle',import.meta.url)).filter(f=>f.endsWith('.sql')))sql.exec(readFileSync(new URL('../drizzle/'+f,import.meta.url),'utf8'));
+let owner='test-owner';
+function prepare(query){let values=[];return {bind(...v){values=v;return this;},async first(){return sql.prepare(query).get(...values)||null;},async all(){return {results:sql.prepare(query).all(...values)};},async run(){const r=sql.prepare(query).run(...values);return {meta:{changes:r.changes}};}};}
+const db={prepare,async batch(statements){sql.exec('BEGIN');try{const r=[];for(const s of statements)r.push(await s.run());sql.exec('COMMIT');return r;}catch(e){sql.exec('ROLLBACK');throw e;}}};
+globalThis.__nexoTest={domain,db,getUser:async()=>owner?{userId:owner}:null};
+let source=readFileSync(new URL('../app/api/desk/route.ts',import.meta.url),'utf8').replace(/^import .*;\n/gm,'');
+source='const {domain,db:binding,getUser:getChatGPTUser}=globalThis.__nexoTest;const db=()=>binding;const {profiles,customers,technicians,canSee,validateUpdate,statusLabels,priorityLabels}=domain;\n'+source;
+const js=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+const route=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
+const get=(id)=>route.GET(new Request('https://test.local/api/desk'+(id?'?id='+encodeURIComponent(id):'')));
+const post=(data)=>route.POST(new Request('https://test.local/api/desk',{method:'POST',headers:{'content-type':'application/json','origin':'https://test.local'},body:JSON.stringify(data)}));
+test('API: seed, criação, atribuição, conclusão, comentários, isolamento e conflitos',async()=>{
+ let r=await get();assert.equal(r.status,200);assert.equal((await r.json()).tickets.length,8);
+ await post({action:'profile',profile:'cliente'});
+ r=await post({action:'create',title:'Teste da impressora',description:'erro',customer:2,priority:'alta'});assert.equal(r.status,201);const {id}=await r.json();
+ let detail=await (await get(id)).json();assert.equal(detail.ticket.customer,1);assert.equal(detail.ticket.description,'erro');
+ await post({action:'profile',profile:'cliente2'});assert.equal((await get(id)).status,404);
+ await post({action:'profile',profile:'gestor'});
+ r=await post({action:'update',...detail.ticket,id,status:'em_atendimento',technician:1});assert.equal(r.status,200);
+ r=await post({action:'update',...detail.ticket,id,status:'em_atendimento',technician:1});assert.equal(r.status,409);
+ await post({action:'profile',profile:'tecnica'});assert.equal((await get(id)).status,404);
+ await post({action:'profile',profile:'tecnico'});detail=await (await get(id)).json();
+ r=await post({action:'update',...detail.ticket,id,status:'concluido',resolution:'Cabo substituído e testes executados.'});assert.equal(r.status,200);
+ r=await post({action:'comment',id,message:'Cliente confirmou funcionamento.'});assert.equal(r.status,201);
+ detail=await (await get(id)).json();assert.equal(detail.ticket.status,'concluido');assert.equal(detail.events.length,4);
+ owner='second-owner';assert.equal((await get(id)).status,404);assert.equal((await (await get()).json()).tickets.length,8);
+ owner='';assert.equal((await get()).status,401);
+});
